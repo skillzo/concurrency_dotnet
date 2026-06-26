@@ -70,6 +70,8 @@ try
 
     builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("Jwt"));
     builder.Services.AddScoped<IAuthService, AuthService>();
+    builder.Services.AddScoped<IRoomService, RoomService>();
+    builder.Services.AddScoped<IMessageService, MessageService>();
     builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
     builder.Services.AddProblemDetails();
 

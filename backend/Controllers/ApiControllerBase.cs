@@ -21,6 +21,14 @@ public abstract class ApiControllerBase : ControllerBase
         int statusCode = StatusCodes.Status200OK) =>
         Success(PagedResult<T>.Create(items, total, page, pageSize), message, statusCode);
 
+    protected IActionResult CursorSuccess<T>(
+        IReadOnlyList<T> items,
+        bool hasMore,
+        DateTime? nextCursor,
+        string message = "OK",
+        int statusCode = StatusCodes.Status200OK) =>
+        Success(CursorPagedResult<T>.Create(items, hasMore, nextCursor), message, statusCode);
+
     protected IActionResult Failure(
         string message,
         int statusCode = StatusCodes.Status400BadRequest,

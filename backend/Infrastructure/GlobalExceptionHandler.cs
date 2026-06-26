@@ -21,6 +21,7 @@ public class GlobalExceptionHandler : IExceptionHandler
         var (statusCode, message) = exception switch
         {
             ConflictException ex => (StatusCodes.Status409Conflict, ex.Message),
+            NotFoundException ex => (StatusCodes.Status404NotFound, ex.Message),
             _ => (StatusCodes.Status500InternalServerError, "An unexpected error occurred.")
         };
 
