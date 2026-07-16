@@ -1,15 +1,20 @@
 using System.Text;
+using backend.Background;
+using backend.Common;
 using backend.Data;
+using backend.Hubs;
 using backend.Infrastructure;
 using backend.Interface;
 using backend.Services;
-using backend.Common;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpLogging;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Serilog;
+using StackExchange.Redis;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
@@ -20,7 +25,15 @@ try
     var builder = WebApplication.CreateBuilder(args);
 
     builder.Host.UseSerilog((context, _, configuration) =>
-        configuration.ReadFrom.Configuration(context.Configuration));
+        configuration.ReadFrom.Configuration(context.Configuration)
+            .Enrich.FromLogContext());
+
+    builder.Services.AddHttpLogging(logging =>
+    {
+        logging.LoggingFields = HttpLoggingFields.All;
+        logging.RequestBodyLogLimit = 4096;
+        logging.ResponseBodyLogLimit = 4096;
+    });
 
     builder.Services.AddControllers()
         .ConfigureApiBehaviorOptions(options =>
@@ -72,6 +85,11 @@ try
     builder.Services.AddScoped<IAuthService, AuthService>();
     builder.Services.AddScoped<IRoomService, RoomService>();
     builder.Services.AddScoped<IMessageService, MessageService>();
+    builder.Services.AddSingleton<IRateLimiter, RedisRateLimiter>();
+    builder.Services.AddSingleton<ChatMetrics>();
+    builder.Services.AddSingleton<DeliveryRetryQueue>();
+    builder.Services.AddHostedService<DeliveryRetryWorker>();
+    builder.Services.AddHostedService<PresenceExpiryWorker>();
     builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
     builder.Services.AddProblemDetails();
 
@@ -119,9 +137,14 @@ try
     var redisConn = builder.Configuration.GetConnectionString("Redis")
         ?? throw new InvalidOperationException("Connection string 'Redis' not found.");
 
+    builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
+        ConnectionMultiplexer.Connect(redisConn));
+    builder.Services.AddSingleton<IPresenceService, PresenceService>();
+
     builder.Services.AddHealthChecks()
         .AddNpgSql(pgConn, name: "PostgreSQL")
-        .AddRedis(redisConn, name: "Redis");
+        .AddRedis(redisConn, name: "Redis")
+        .AddCheck<SignalRHealthCheck>("SignalR");
 
     builder.Services.AddDbContext<AppDbContext>(options =>
         options.UseNpgsql(pgConn));
@@ -137,6 +160,9 @@ try
         });
     });
 
+    builder.Services.AddSignalR()
+        .AddStackExchangeRedis(redisConn);
+
     var app = builder.Build();
 
     if (app.Environment.IsDevelopment())
@@ -146,14 +172,27 @@ try
     }
 
     app.UseExceptionHandler();
-    app.UseSerilogRequestLogging();
+    app.UseMiddleware<CorrelationIdMiddleware>();
+    app.UseHttpLogging();
+    app.UseSerilogRequestLogging(options =>
+    {
+        options.MessageTemplate =
+            "HTTP {RequestMethod} {RequestPath} responded {StatusCode} in {Elapsed:0.0000} ms";
+    });
     app.UseCors("AllowFrontend");
-    app.UseHttpsRedirection();
+    app.UseDefaultFiles();
+    app.UseStaticFiles();
+    if (!app.Environment.IsDevelopment())
+        app.UseHttpsRedirection();
     app.UseAuthentication();
     app.UseAuthorization();
 
     app.MapControllers();
+    app.MapHub<ChatHub>("/hubs/chat");
     app.MapHealthChecks("/health");
+    app.MapGet("/metrics", (ChatMetrics metrics) => Results.Ok(metrics.Snapshot()))
+        .RequireAuthorization();
+
     app.Run();
 }
 catch (Exception ex) when (ex is not HostAbortedException)

@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Chat Hub Test</title>
+  <script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@8.0.7/dist/browser/signalr.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    input, button, textarea { margin: 0.25rem 0; width: 100%; padding: 0.5rem; box-sizing: border-box; }
+    #log { background: #111; color: #0f0; padding: 1rem; height: 320px; overflow-y: auto; font-family: monospace; font-size: 12px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h1>SignalR Hub Test (5.9)</h1>
+  <p>API: <code id="apiBase"></code></p>
+
+  <h3>1. Auth</h3>
+  <div class="row">
+    <input id="email" placeholder="email" value="hubtest@example.com" />
+    <input id="password" type="password" placeholder="password" value="password123" />
+  </div>
+  <input id="username" placeholder="username (register only)" value="hubtest" />
+  <div class="row">
+    <button id="registerBtn">Register</button>
+    <button id="loginBtn">Login</button>
+  </div>
+
+  <h3>2. Room</h3>
+  <input id="roomName" placeholder="room name" value="test-room" />
+  <div class="row">
+    <button id="createRoomBtn">Create Room</button>
+    <button id="listRoomsBtn">List Rooms</button>
+  </div>
+  <input id="roomId" placeholder="room id (guid)" />
+
+  <h3>3. Hub</h3>
+  <div class="row">
+    <button id="connectBtn">Connect Hub</button>
+    <button id="joinBtn">JoinRoom</button>
+  </div>
+  <textarea id="message" rows="2" placeholder="message">Hello from hub test</textarea>
+  <div class="row">
+    <button id="sendBtn">SendMessage</button>
+    <button id="historyBtn">GET History (REST)</button>
+  </div>
+  <input id="lastMessageId" placeholder="message id for AckDelivered / AckRead" />
+  <div class="row">
+    <button id="ackDeliveredBtn">AckDelivered</button>
+    <button id="ackReadBtn">AckRead</button>
+  </div>
+
+  <h3>Log</h3>
+  <div id="log"></div>
+
+  <script>
+    const apiBase = window.location.origin;
+    document.getElementById('apiBase').textContent = apiBase;
+
+    let token = '';
+    let connection = null;
+    let lastReceivedMessageId = '';
+
+    function log(msg) {
+      const el = document.getElementById('log');
+      el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+      el.scrollTop = el.scrollHeight;
+    }
+
+    async function api(path, options = {}) {
+      const res = await fetch(`${apiBase}${path}`, {
+        ...options,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...options.headers,
+        },
+      });
+      const body = await res.json().catch(() => null);
+      log(`${options.method || 'GET'} ${path} → ${res.status} ${JSON.stringify(body)}`);
+      return { res, body };
+    }
+
+    document.getElementById('registerBtn').onclick = async () => {
+      await api('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: document.getElementById('username').value,
+          email: document.getElementById('email').value,
+          password: document.getElementById('password').value,
+        }),
+      });
+    };
+
+    document.getElementById('loginBtn').onclick = async () => {
+      const { body } = await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: document.getElementById('email').value,
+          password: document.getElementById('password').value,
+        }),
+      });
+      if (body?.data?.token) token = body.data.token;
+    };
+
+    document.getElementById('createRoomBtn').onclick = async () => {
+      const { body } = await api('/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ name: document.getElementById('roomName').value }),
+      });
+      if (body?.data?.id) document.getElementById('roomId').value = body.data.id;
+    };
+
+    document.getElementById('listRoomsBtn').onclick = () => api('/api/rooms');
+
+    document.getElementById('connectBtn').onclick = async () => {
+      if (!token) { log('Login first'); return; }
+      connection = new signalR.HubConnectionBuilder()
+        .withUrl(`${apiBase}/hubs/chat?access_token=${encodeURIComponent(token)}`)
+        .withAutomaticReconnect()
+        .build();
+
+      connection.on('ReceiveMessage', (msg) => {
+        lastReceivedMessageId = msg.id;
+        document.getElementById('lastMessageId').value = msg.id;
+        log(`ReceiveMessage: ${JSON.stringify(msg)}`);
+      });
+      connection.on('MessageDelivered', (p) => log(`MessageDelivered: ${JSON.stringify(p)}`));
+      connection.on('MessageRead', (p) => log(`MessageRead: ${JSON.stringify(p)}`));
+
+      await connection.start();
+      log('Hub connected');
+    };
+
+    document.getElementById('joinBtn').onclick = async () => {
+      const roomId = document.getElementById('roomId').value;
+      if (!connection) { log('Connect hub first'); return; }
+      await connection.invoke('JoinRoom', roomId);
+      log(`Joined room ${roomId}`);
+    };
+
+    document.getElementById('sendBtn').onclick = async () => {
+      const roomId = document.getElementById('roomId').value;
+      const content = document.getElementById('message').value;
+      if (!connection) { log('Connect hub first'); return; }
+      await connection.invoke('SendMessage', roomId, content, crypto.randomUUID());
+      log('SendMessage invoked');
+    };
+
+    document.getElementById('historyBtn').onclick = () => {
+      const roomId = document.getElementById('roomId').value;
+      api(`/api/rooms/${roomId}/messages?limit=20`);
+    };
+
+    document.getElementById('ackDeliveredBtn').onclick = async () => {
+      const messageId = document.getElementById('lastMessageId').value || lastReceivedMessageId;
+      if (!connection || !messageId) { log('Need hub + message id'); return; }
+      await connection.invoke('AckDelivered', messageId);
+      log('AckDelivered invoked');
+    };
+
+    document.getElementById('ackReadBtn').onclick = async () => {
+      const roomId = document.getElementById('roomId').value;
+      const messageId = document.getElementById('lastMessageId').value || lastReceivedMessageId;
+      if (!connection || !messageId) { log('Need hub + message id'); return; }
+      await connection.invoke('AckRead', roomId, messageId);
+      log('AckRead invoked');
+    };
+  </script>
+</body>
+</html>
